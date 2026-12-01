@@ -192,7 +192,7 @@ static uint8_t Scan_Sync_Lookup_Pose(uint32_t Time_us, uint16_t *Theta, float *X
 /**
  * @brief 处理一帧校验通过的测距数据
  */
-static void Scan_Sync_Handle_Frame(const uint8_t *Frame, uint32_t Arrival_Time_us)
+static void Scan_Sync_Handle_Frame(const uint8_t *Frame, uint64_t Arrival_Time_us)
 {
     uint16_t sequence16 = (uint16_t)(Frame[1] | ((uint16_t)Frame[2] << 8));
     uint16_t raw1 = (uint16_t)(Frame[3] | ((uint16_t)(Frame[4] & 0x0FU) << 8));
@@ -200,7 +200,7 @@ static void Scan_Sync_Handle_Frame(const uint8_t *Frame, uint32_t Arrival_Time_u
     uint16_t rho1_um = Scan_Sync_Raw_To_Rho_um(raw1);
     uint16_t rho2_um = Scan_Sync_Raw_To_Rho_um(raw2);
     uint16_t step;
-    uint32_t sample_time;
+    uint64_t sample_time;
     uint32_t write;
     Struct_Scan_Record *record;
     uint16_t theta;
@@ -234,9 +234,10 @@ static void Scan_Sync_Handle_Frame(const uint8_t *Frame, uint32_t Arrival_Time_u
     Last_Sequence16 = sequence16;
 
     //有线连接延时固定 到达时刻减去固定延时就是采样时刻
-    sample_time = Arrival_Time_us - (uint32_t)SCAN_FIXED_LATENCY_US;
+    sample_time = Arrival_Time_us - (uint64_t)SCAN_FIXED_LATENCY_US;
 
-    if (!Scan_Sync_Lookup_Pose(sample_time, &theta, &x_m))
+    //转角历史按32位微秒存 取低32位去查 差值运算对溢出是安全的
+    if (!Scan_Sync_Lookup_Pose((uint32_t)sample_time, &theta, &x_m))
     {
         Statistics.No_Pose_Drops++;
         return;
@@ -252,10 +253,11 @@ static void Scan_Sync_Handle_Frame(const uint8_t *Frame, uint32_t Arrival_Time_u
 
     record = &Record_Buffer[write & (SCAN_RECORD_BUFFER_SIZE - 1U)];
     record->Sequence = Sequence32;
+    record->Time_ms = (uint32_t)(sample_time / 1000U);
+    record->Time_us = (uint16_t)(sample_time % 1000U);
     record->Theta = theta;
     record->Rho1_um = rho1_um;
     record->Rho2_um = rho2_um;
-    record->Reserved = 0;
     record->X_m = x_m;
 
     Record_Write = write + 1U; //数据写完再移动写指针 主循环不会读到半条
@@ -264,7 +266,7 @@ static void Scan_Sync_Handle_Frame(const uint8_t *Frame, uint32_t Arrival_Time_u
 /**
  * @brief 处理USART6收到的一批字节 逐字节找帧头并校验 允许一帧被拆在两批里
  */
-void Scan_Sync_Rx_Data(const uint8_t *Buffer, uint16_t Length, uint32_t Arrival_Time_us)
+void Scan_Sync_Rx_Data(const uint8_t *Buffer, uint16_t Length, uint64_t Arrival_Time_us)
 {
     uint16_t i;
 
@@ -286,7 +288,7 @@ void Scan_Sync_Rx_Data(const uint8_t *Buffer, uint16_t Length, uint32_t Arrival_
         if (Scan_Sync_Frame_Checksum(Frame_Buffer) == Frame_Buffer[SCAN_FRAME_LENGTH - 1])
         {
             //这一帧后面还有多少字节 它就至少早到了多少个字节时间
-            uint32_t bytes_after = (uint32_t)(Length - 1U - i);
+            uint64_t bytes_after = (uint64_t)(Length - 1U - i);
 
             Scan_Sync_Handle_Frame(Frame_Buffer, Arrival_Time_us - bytes_after * SCAN_UART_BYTE_TIME_US);
             Frame_Count = 0;

@@ -56,7 +56,15 @@ SD_HandleTypeDef hsd;
  * @brief 准备 SDIO 参数，不访问卡、不挂载文件系统。
  * @note 必须先在主程序完成系统时钟配置；实际卡初始化交给 BSP_SD_Init()。
  *       当前 PLLQ 输出为 45 MHz，HAL 的初始化分频 118 对应 375 kHz，
- *       本处传输分频 0 对应 22.5 MHz。先以 1 位完成卡识别，再由 BSP 切换 4 位。
+ *       本处传输分频 88 对应 45/(88+2) = 500 kHz。先以 1 位完成卡识别，再由 BSP 切换 4 位。
+ *
+ *       为什么从 22.5 MHz 降到 500 kHz:
+ *       现在是轮询读写(没有用 DMA)，写卡时 CPU 要不停往 SDIO 的 FIFO 里填数。
+ *       FIFO 半空后，22.5 MHz、4 位总线下只要约 6 us 就会被取空，这期间只要来一个中断
+ *       (CAN 反馈、串口、TIM7 的 PID 控制) 没及时填，就会发生发送欠载，这次写卡失败。
+ *       独立测试模式下没有这些中断，所以之前测不出来；机器人正常运行时一定会遇到。
+ *       500 kHz 时这段时间约 256 us，足够中断处理完。4 位总线约 250 KB/s，
+ *       测距记录每秒约 50 KB，仍有约 5 倍余量。以后改成 DMA 读写后可以恢复高速。
  *       本函数只在启动或重新初始化前调用，不能在传输过程中修改句柄参数。
  */
 void MX_SDIO_SD_Init(void)
@@ -67,7 +75,7 @@ void MX_SDIO_SD_Init(void)
     hsd.Init.ClockPowerSave = SDIO_CLOCK_POWER_SAVE_DISABLE;
     hsd.Init.BusWide = SDIO_BUS_WIDE_1B;
     hsd.Init.HardwareFlowControl = SDIO_HARDWARE_FLOW_CONTROL_DISABLE;
-    hsd.Init.ClockDiv = 0U;
+    hsd.Init.ClockDiv = 88U; /* 500 kHz 原因见上 */
 }
 
 /**

@@ -637,6 +637,11 @@
               <FilePath>..\User\Scan_Sync.c</FilePath>
             </File>
             <File>
+              <FileName>Scan_Log.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\Scan_Log.c</FilePath>
+            </File>
+            <File>
               <FileName>Robot_Test.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\User\Robot_Test.c</FilePath>

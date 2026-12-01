@@ -479,26 +479,35 @@ void Robot_Test_Serialplot_Plot(Class_Serialplot &serialplot , Class_Motor_C620 
     //CH6 每秒收到的采样数 正常应接近采样率1000
     //CH7 每秒丢失的采样数 由序号跳变算出 正常应接近0
     //CH8 累计校验错误次数
-    static uint32_t Last_Link_Tick = 0 , Last_Samples_Ok = 0 , Last_Lost_Samples = 0;
+    //SD卡记录 同样每秒统计一次
+    //CH9  每秒写进SD卡的测点数 测距时应接近1000 为0说明没在记录
+    //CH10 SD卡状态 0没卡 1卡已准备好(等测点) 2记录中 3出错(会自动恢复 开新文件)
+    static uint32_t Last_Link_Tick = 0 , Last_Samples_Ok = 0 , Last_Lost_Samples = 0 , Last_Logged = 0;
     static float Link_Samples_Per_Second = 0.0f , Link_Lost_Per_Second = 0.0f , Link_Checksum_Errors = 0.0f;
+    static float Log_Records_Per_Second = 0.0f , Log_State = 0.0f;
 
     if(HAL_GetTick() - Last_Link_Tick >= 1000U){
 
         Struct_Scan_Statistics Statistics;
+        Struct_Scan_Log_Status Log_Status;
 
         Scan_Sync_Get_Statistics(&Statistics);
+        Scan_Log_Get_Status(&Log_Status);
 
         Link_Samples_Per_Second = (float)(Statistics.Frames_Ok - Last_Samples_Ok);
         Link_Lost_Per_Second = (float)(Statistics.Lost_Samples - Last_Lost_Samples);
         Link_Checksum_Errors = (float)Statistics.Checksum_Errors;
+        Log_Records_Per_Second = (float)(Log_Status.Records_Logged - Last_Logged);
+        Log_State = (float)Log_Status.State;
 
         Last_Samples_Ok = Statistics.Frames_Ok;
         Last_Lost_Samples = Statistics.Lost_Samples;
+        Last_Logged = Log_Status.Records_Logged;
         Last_Link_Tick = HAL_GetTick();
 
     }
 
-    serialplot.Set_Data(8,&Robot_Target_Speed, &Robot_Now_Speed, &motor.TotalDistance , &Rotate_Target_Speed, &Rotate_Now_Speed , &Link_Samples_Per_Second , &Link_Lost_Per_Second , &Link_Checksum_Errors);
+    serialplot.Set_Data(10,&Robot_Target_Speed, &Robot_Now_Speed, &motor.TotalDistance , &Rotate_Target_Speed, &Rotate_Now_Speed , &Link_Samples_Per_Second , &Link_Lost_Per_Second , &Link_Checksum_Errors , &Log_Records_Per_Second , &Log_State);
     serialplot.TIM_Write_PeriodElapsedCallback();
 
     TIM_UART_PeriodElapsedCallback();
@@ -508,17 +517,51 @@ void Robot_Test_Serialplot_Plot(Class_Serialplot &serialplot , Class_Motor_C620 
 }
 
 /**
+ * @brief CRC-16/CCITT-FALSE 多项式0x1021 初值0xFFFF 用于测点回传帧
+ *        无线电台没有说明自己会不会检错 帧又长(244字节) 所以用16位校验
+ */
+
+static uint16_t Scan_Uplink_CRC16(const uint8_t *Data, uint16_t Length){
+
+    uint16_t crc = 0xFFFFU;
+    uint16_t i;
+    uint8_t bit;
+
+    for(i = 0; i < Length; i++){
+
+        crc ^= (uint16_t)((uint16_t)Data[i] << 8);
+
+        for(bit = 0; bit < 8U; bit++){
+
+            crc = (crc & 0x8000U) ? (uint16_t)((crc << 1) ^ 0x1021U) : (uint16_t)(crc << 1);
+
+        }
+
+    }
+
+    return crc;
+
+}
+
+/**
  * @brief 测点处理 放在主循环 每个循环都要调用
- *        把同步模块配好的测点(序号, θ, ρ, x)取出来 开启实时建模时抽稀后回传上位机
+ *        把同步模块配好的测点取出来:
+ *          1. 每个测点都写SD卡 不管有没有开实时建模 (Scan_Log 文件格式见Scan_Log.h)
+ *          2. 开启实时建模时 抽稀后经LR24-F无线回传上位机 只用于实时预览
  *
  *        回传帧格式(小端):
  *          字节0      帧头 0xAC
- *          字节1      本帧测点数 N
- *          之后N×16字节  每个测点: 序号uint32 θ uint16(0~65535为一圈) ρ1 uint16(微米 0为无效) ρ2 uint16(同ρ1) 保留uint16 x float32(米)
- *          最后1字节  校验 = 前面所有字节求和后按位取反
+ *          字节1      本帧测点数 N (现在固定为12)
+ *          之后N×20字节  每个测点 与Struct_Scan_Record相同:
+ *                       序号 uint32
+ *                       时间 uint32 毫秒 + uint16 不足1毫秒的微秒数(0~999)   时间(秒) = 毫秒/1000 + 微秒/1e6
+ *                       角度 uint16 0~65535为一圈  角度(度) = 值 * 360 / 65536
+ *                       距离1 uint16 微米 0为无效   距离2 uint16 同距离1
+ *                       路程 float32 米
+ *          最后2字节  CRC-16/CCITT-FALSE(多项式0x1021 初值0xFFFF) 覆盖前面所有字节 低字节在前
  *
- *        完整数据应写SD卡 这里经LR24-F无线回传 受电台速率限制只能抽稀 只用于实时预览
  *        抽稀比例SCAN_UPLINK_DECIMATION按电台速率自动算 发送前还要过链路限流
+ *        写SD卡时这里可能被卡住 测点在同步模块的缓冲区里排队(能存2秒) 不会丢
  * 
  */
 
@@ -526,7 +569,7 @@ void Robot_Test_Scan_Data_Processing(void){
 
     static uint8_t Pending[SCAN_UPLINK_RECORDS_PER_FRAME * sizeof(Struct_Scan_Record)]; //攒够一帧再发
     static uint8_t Pending_Count = 0;
-    static uint8_t Decimation_Count = 0;
+    static uint16_t Decimation_Count = 0;
 
     Struct_Scan_Record Record;
     uint8_t Sending = (IfsychroDataSending && !IfPlotSending);
@@ -534,9 +577,11 @@ void Robot_Test_Scan_Data_Processing(void){
     //测点必须一直取走 否则缓冲区满了之后新的测点进不来
     while(Scan_Sync_Pop_Record(&Record)){
 
+        Scan_Log_Add_Record(&Record); //每个测点都写SD卡
+
         if(!Sending || Pending_Count >= SCAN_UPLINK_RECORDS_PER_FRAME){
 
-            continue; //没开回传 或上一帧还没发出去 丢弃
+            continue; //没开回传 或上一帧还没发出去 这个点不回传(SD卡里有)
 
         }
 
@@ -567,22 +612,17 @@ void Robot_Test_Scan_Data_Processing(void){
 
         uint8_t *Tx = UART2_Manage_Object.Tx_Buffer;
         uint16_t Length = 2 + Pending_Count * sizeof(Struct_Scan_Record);
-        uint8_t Sum = 0;
-        uint16_t i;
+        uint16_t Crc;
 
         Tx[0] = SCAN_UPLINK_FRAME_HEADER;
         Tx[1] = Pending_Count;
         memcpy(&Tx[2], Pending, Pending_Count * sizeof(Struct_Scan_Record));
 
-        for(i = 0; i < Length; i++){
+        Crc = Scan_Uplink_CRC16(Tx, Length);
+        Tx[Length] = (uint8_t)(Crc & 0xFFU);
+        Tx[Length + 1] = (uint8_t)(Crc >> 8);
 
-            Sum = (uint8_t)(Sum + Tx[i]);
-
-        }
-
-        Tx[Length] = (uint8_t)(~Sum);
-
-        UART_Send_Data(&huart2, Tx, Length + 1);
+        UART_Send_Data(&huart2, Tx, Length + 2);
 
         Pending_Count = 0;
 

@@ -133,7 +133,7 @@ void UART_Serialplot_Call_Back(uint8_t *Buffer, uint16_t Length)
 
 void R_D_M_Data_Processing(uint8_t *Buffer, uint16_t Length)
 {
-    uint32_t Arrival_Time_us = Robot_Get_Time_us(); //先记下到达时刻 越早取越准
+    uint64_t Arrival_Time_us = Robot_Get_Time_us64(); //先记下到达时刻 越早取越准
 
     /* DMA半满事件时接收还在进行 忽略 等空闲或收满时一次处理整段 */
     if (Buffer == NULL || huart6.RxState != HAL_UART_STATE_READY)
@@ -243,31 +243,23 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   
+    Robot_Control_Timer_Start(); //从这里开始 PID、CAN发送、断线检测由TIM7每1ms执行一次 见Robot_Control_Tick_1ms
+
+    /* 主循环只做不要求准时的事 写SD卡时会在这里卡住几毫秒到上百毫秒 不影响电机控制 */
     while (1)
     {
         // Move_Forward_Speed_Control(Robot_Target_Speed,MOTOR_WHEEL_OMEGA_RATIO,RADIUS,motor);  
 
         // Robot_Move_Distance_Control(Robot_Target_Distance,MOTOR_WHEEL_OMEGA_RATIO,RADIUS,motor);
-        
-        //四个电机先各自算PID 再统一发一次CAN
-        Forward_PID_Processing(motor);
 
-        Rotate_PID_Processing(motor2);
+        Robot_Test_Scan_Data_Processing(); //取出测点: 每个都写SD卡 开启实时建模时抽稀后无线回传
 
-        Angle_Adjusting_PID_Processing(motor3);
-        Angle_Adjusting_PID_Processing(motor4);
+        Scan_Log_Process(Scan_Link_Is_Wanted()); //SD卡: 准备卡 定时保存 一次测距结束后关闭文件
 
-        Motor_CAN_Send_Processing();
-
-        Robot_Test_Scan_Data_Processing(); //测点取出与回传
         Scan_Link_Supervision(); //测距链路看护 发START/STOP 测距板没数据时自动重发START
-      
+
         Robot_Test_Serialplot_Plot(serialplot , motor , motor2 , motor3 , motor4 , MOTOR_WHEEL_OMEGA_RATIO , RADIUS);
 
-        Robot_Offline_Detection();
-
-        HAL_Delay(0); //等到下一个1ms节拍 PID里的时间步长D_T按1ms算 所以循环体必须在1ms内跑完
-    
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */

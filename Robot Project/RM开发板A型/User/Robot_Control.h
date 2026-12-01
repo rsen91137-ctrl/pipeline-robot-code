@@ -15,6 +15,7 @@
 #include "string.h"
 #include "math.h"
 #include "Scan_Sync.h"
+#include "Scan_Log.h"
 
 #define ANGLE_TO_RADS (PI / 180.0f)
 #define RADS_TO_RPM (60.0f / (2.0f * PI))
@@ -80,11 +81,11 @@
 #define PLOT_PERIOD_MS 50U //串口绘图发送间隔 每秒20帧约1000字节 在2.4K电台上留有余量 原来20ms一帧要2450字节/秒 超过了电台速率
 
 #define SCAN_UPLINK_FRAME_HEADER 0xAC //测点回传帧头
-#define SCAN_UPLINK_RECORDS_PER_FRAME 12 //每帧回传的测点数 12×16+3=195字节 不能超过串口发送缓冲区256字节
-#define SCAN_UPLINK_FRAME_BYTES (3U + SCAN_UPLINK_RECORDS_PER_FRAME * 16U)
+#define SCAN_UPLINK_RECORDS_PER_FRAME 12 //每帧回传的测点数 12×20+4=244字节 不能超过串口发送缓冲区256字节
+#define SCAN_UPLINK_FRAME_BYTES (4U + SCAN_UPLINK_RECORDS_PER_FRAME * sizeof(Struct_Scan_Record)) //帧头 个数 测点 2字节CRC
 #define SCAN_UPLINK_SAMPLE_RATE_HZ 1000U //测距板的采样率 与测距板SCAN_SAMPLE_RATE_HZ一致
-/* 回传抽稀 每N个测点回传1个 N按预算自动算: 默认2.4K电台时N=10 即每秒回传100个测点(每圈约20个)
- * 只用于实时预览 完整数据以后写SD卡 */
+/* 回传抽稀 每N个测点回传1个 N按预算自动算: 默认2.4K电台时N=13 即每秒回传约77个测点(300rpm时每圈约15个)
+ * 只用于实时预览 每个测点都完整地写在SD卡里 */
 #define SCAN_UPLINK_DECIMATION ((SCAN_UPLINK_SAMPLE_RATE_HZ * SCAN_UPLINK_FRAME_BYTES + SCAN_UPLINK_RECORDS_PER_FRAME * HOST_LINK_UPLINK_BUDGET_BPS - 1U) \
                                 / (SCAN_UPLINK_RECORDS_PER_FRAME * HOST_LINK_UPLINK_BUDGET_BPS))
 
@@ -189,6 +190,13 @@ void Scan_Link_Supervision(void); //测距链路看护 放在主循环 负责真
 
 uint32_t Scan_Link_Get_Restarts(void); //数据断了自动重发START的次数
 
+uint8_t Scan_Link_Is_Wanted(void); //上位机是否要求测距
+
+//1ms控制周期 PID+CAN+断线检测 在TIM7中断里执行
+void Robot_Control_Timer_Start(void); //启动TIM7 放在电机和PID参数初始化之后
+
+void Robot_Control_Tick_1ms(void);
+
 //PID运算
 void Forward_PID_Processing(Class_Motor_C620 &motor);
 
@@ -253,6 +261,8 @@ void Robot_Control_Panel_Reset(void); //机器人控制面板复位
 void Robot_Control_Deal_Slip(void); //机器人应对打滑问题
 
 //时间
-uint32_t Robot_Get_Time_us(void); //上电以来的微秒数 可在中断里调用
+uint32_t Robot_Get_Time_us(void); //上电以来的微秒数 约71分钟溢出 只用来求时间差 可在中断里调用
+
+uint64_t Robot_Get_Time_us64(void); //上电以来的微秒数 64位不溢出 可在中断里调用
 
 #endif

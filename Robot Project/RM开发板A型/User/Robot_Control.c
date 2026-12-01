@@ -491,6 +491,16 @@ void Scan_Link_Supervision(void){
 }
 
 /**
+ * @brief 上位机是否要求测距 SD卡记录用它判断一次测距什么时候结束 结束后关闭文件
+ */
+
+uint8_t Scan_Link_Is_Wanted(void){
+
+    return Scan_Link_Wanted;
+
+}
+
+/**
  * @brief 测距中断流后自动重发START的次数 用来判断滑环接触是否可靠
  */
 
@@ -1090,13 +1100,12 @@ void Robot_Control_Deal_Slip(void){
 }
 
 /**
- * @brief 上电以来的微秒数 由SysTick的毫秒计数加上它当前的倒计数值得到
- *        约71分钟溢出回0 使用时只做减法求时间差即可
+ * @brief 上电以来的微秒数 64位 不会溢出 由SysTick的毫秒计数加上它当前的倒计数值得到
  *        可以在中断里调用: 如果SysTick中断已经挂起但还没来得及把毫秒数加1 这里会补上
  * 
  */
 
-uint32_t Robot_Get_Time_us(void){
+uint64_t Robot_Get_Time_us64(void){
 
     uint32_t primask = __get_PRIMASK();
     uint32_t ms , value , load;
@@ -1121,6 +1130,93 @@ uint32_t Robot_Get_Time_us(void){
 
     }
 
-    return ms * 1000U + (load - value) * 1000U / (load + 1U);
+    return (uint64_t)ms * 1000U + (uint64_t)((load - value) * 1000U / (load + 1U));
+
+}
+
+/**
+ * @brief 上电以来的微秒数 32位 约71分钟溢出回0 使用时只做减法求时间差即可
+ *        与Robot_Get_Time_us64是同一个时钟的低32位
+ */
+
+uint32_t Robot_Get_Time_us(void){
+
+    return (uint32_t)Robot_Get_Time_us64();
+
+}
+
+/**
+ * @brief 1ms控制周期 在TIM7中断里执行
+ *        四个电机先各自算PID 再统一发一次CAN 然后检查上位机心跳
+ *        原来这些放在主循环里 靠HAL_Delay(0)对齐1ms节拍
+ *        现在主循环还要往SD卡写测距数据 写卡时会被卡住几毫秒 卡内部整理时甚至上百毫秒
+ *        如果PID还在主循环 那段时间电机就没人管了 所以挪到定时中断里 保证每1ms准时算一次
+ *
+ *        TIM7中断与CAN、串口中断优先级相同(都是0) 互相不会打断
+ *        所以上位机命令改目标值、CAN反馈更新电机状态 都不会和PID计算交叉
+ */
+
+void Robot_Control_Tick_1ms(void){
+
+    Forward_PID_Processing(motor);
+    Rotate_PID_Processing(motor2);
+    Angle_Adjusting_PID_Processing(motor3);
+    Angle_Adjusting_PID_Processing(motor4);
+
+    Motor_CAN_Send_Processing();
+
+    Robot_Offline_Detection(); //断线后切角度环返程 会改电机目标 放在这里和PID同一个中断里 不会算到一半被改
+
+}
+
+/**
+ * @brief 启动TIM7 每1ms中断一次 执行Robot_Control_Tick_1ms
+ *        直接写寄存器 不需要在CubeMX里加定时器 重新生成代码也不会被覆盖
+ */
+
+void Robot_Control_Timer_Start(void){
+
+    uint32_t timer_clock = HAL_RCC_GetPCLK1Freq();
+
+    //APB1分频不为1时 定时器时钟是APB1的两倍 当前APB1为45MHz 定时器为90MHz
+    if((RCC->CFGR & RCC_CFGR_PPRE1) != RCC_CFGR_PPRE1_DIV1){
+
+        timer_clock *= 2U;
+
+    }
+
+    __HAL_RCC_TIM7_CLK_ENABLE();
+
+    TIM7->CR1 = 0U;
+    TIM7->PSC = timer_clock / 1000000U - 1U; //计数频率1MHz
+    TIM7->ARR = 1000U - 1U; //1000个计数 即1ms
+    TIM7->EGR = TIM_EGR_UG; //立即装载分频值
+    TIM7->SR = 0U; //清掉上一句产生的更新标志 免得一启动就进一次中断
+    TIM7->DIER = TIM_DIER_UIE;
+
+    HAL_NVIC_SetPriority(TIM7_IRQn, 0, 0); //与CAN、串口中断同级
+    HAL_NVIC_EnableIRQ(TIM7_IRQn);
+
+    TIM7->CR1 = TIM_CR1_CEN;
+
+}
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+void TIM7_IRQHandler(void);
+#ifdef __cplusplus
+}
+#endif
+
+void TIM7_IRQHandler(void){
+
+    if(TIM7->SR & TIM_SR_UIF){
+
+        TIM7->SR = ~TIM_SR_UIF; //先清标志
+
+        Robot_Control_Tick_1ms();
+
+    }
 
 }

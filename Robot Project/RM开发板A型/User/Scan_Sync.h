@@ -67,20 +67,22 @@ extern "C" {
 #define SCAN_MAX_EXTRAPOLATE_US 5000 //采样时刻比最新一条转角历史还新时 最多允许外推这么久
 
 #define SCAN_POSE_HISTORY_SIZE 64    //转角里程历史条数 必须是2的幂 1kHz反馈时覆盖64ms 有线延时不到1ms 足够
-#define SCAN_RECORD_BUFFER_SIZE 1024 //测点缓冲区条数 必须是2的幂
+#define SCAN_RECORD_BUFFER_SIZE 2048 //测点缓冲区条数 必须是2的幂 1000点/秒时能存2秒 SD卡偶尔写得慢(卡内部整理)时 测点先在这里排队
 
 /**
- * @brief 一条完整测点 共16字节 小端
+ * @brief 一条完整测点 共20字节 小端 SD卡记录和无线回传都用它
  * 三维坐标换算: (X_m, ρcosθ, ρsinθ)  其中 ρ = Rho_um / 1e6 + 该传感器的安装偏置
  * 传感器1的θ = Theta / 65536 * 2π   传感器2与它背对背安装 θ再加半圈(实际夹角需标定)
+ * 时间 = Time_ms + Time_us / 1000 毫秒 是这个点的采样时刻(主控上电起算) 不是收到的时刻
  */
 typedef struct
 {
     uint32_t Sequence; //采样序号 已扩展为32位 不连续说明中间丢了点
+    uint32_t Time_ms;  //采样时刻 主控上电以来的毫秒数 约49.7天才溢出
+    uint16_t Time_us;  //采样时刻里不足1毫秒的部分 0~999微秒
     uint16_t Theta;    //GM6020转角 0~65535对应一整圈
     uint16_t Rho1_um;  //传感器1读数 单位微米 不含安装偏置 0表示无效
     uint16_t Rho2_um;  //传感器2读数 同上 未安装时恒为0
-    uint16_t Reserved; //保留 恒为0
     float X_m;         //轴向里程 单位米
 } Struct_Scan_Record;
 
@@ -101,8 +103,9 @@ void Scan_Sync_Init(void);
 //GM6020每次CAN反馈时调用 存一条转角里程历史  Encoder为0~8191的原始编码器值
 void Scan_Sync_Push_Pose(uint32_t Time_us, uint16_t Encoder, float X_m);
 
-//USART6收到数据时调用  Arrival_Time_us为这批数据最后一个字节到达的时刻
-void Scan_Sync_Rx_Data(const uint8_t *Buffer, uint16_t Length, uint32_t Arrival_Time_us);
+//USART6收到数据时调用  Arrival_Time_us为这批数据最后一个字节到达的时刻 64位微秒 不会溢出
+//转角历史用的是同一时钟的低32位(Push_Pose的Time_us) 两者必须来自同一个时钟
+void Scan_Sync_Rx_Data(const uint8_t *Buffer, uint16_t Length, uint64_t Arrival_Time_us);
 
 //主循环调用 取出一条测点 返回1表示取到 0表示缓冲区已空
 uint8_t Scan_Sync_Pop_Record(Struct_Scan_Record *Record);
