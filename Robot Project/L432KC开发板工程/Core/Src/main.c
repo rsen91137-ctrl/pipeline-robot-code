@@ -32,10 +32,16 @@
 
 /* USER CODE BEGIN PV */
 
-volatile uint16_t adc_raw[2] = {0, 0};    // DMA 写入的原始值 [0]传感器1 [1]传感器2
+volatile uint16_t adc_raw[SCAN_ADC_CONVERSIONS] = {0}; // DMA 写入的原始值 依次为传感器1 [传感器2] [内部基准电压]
 volatile uint16_t sample_raw[2] = {0, 0}; // 采样完成中断里锁存的本次采样值
 volatile uint16_t sample_seq = 0;         // 采样序号 每次采样加1 主控靠它发现丢点
 volatile uint8_t adc_ready = 0;           // 新数据标志
+
+#if SCAN_VDDA_COMPENSATION
+static uint32_t vref_avg64 = 0;           // 内部基准电压读数的滑动平均 放大64倍存 0表示还没有读数
+static uint32_t vdda_gain_q16 = 65536U;   // 读数折算系数 65536表示1倍
+static uint8_t vdda_comp_ok = 0;          // 出厂标定值是否可信
+#endif
 
 /* USER CODE END PV */
 
@@ -121,27 +127,34 @@ int main(void)
   MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
 
-#if SCAN_SENSOR_COUNT >= 2
+#if SCAN_ADC_CONVERSIONS > 1
   /*
-   * 第二个传感器: 在CubeMX生成的单通道配置基础上 改成两个通道的扫描转换
-   * 每次TIM2触发 通道5(PA0 传感器1)和通道6(PA1 传感器2)依次转换 相隔约13微秒
-   * DMA把结果依次写进adc_raw[0]和adc_raw[1] 两个都转完后才进一次转换完成中断
-   * 写在这里而不是改CubeMX 是为了重新生成代码时不被覆盖
+   * ADC1改成多通道扫描转换 写在这里而不是改CubeMX 是为了重新生成代码时不被覆盖
+   * 每次TIM2触发 依次转换:
+   *   第1个 通道5 PA0 传感器1 (CubeMX里已经配好)
+   *   第2个 通道6 PA1 传感器2 (SCAN_SENSOR_COUNT为2时)
+   *   最后  内部基准电压VREFINT (SCAN_VDDA_COMPENSATION为1时)
+   * 每个通道转换约13微秒 DMA把结果依次写进adc_raw[] 全部转完后才进一次转换完成中断
    */
   {
-    GPIO_InitTypeDef GPIO_InitStruct = {0};
     ADC_ChannelConfTypeDef sConfig = {0};
 
-    /* PA1设为模拟输入 */
-    __HAL_RCC_GPIOA_CLK_ENABLE();
-    GPIO_InitStruct.Pin = GPIO_PIN_1;
-    GPIO_InitStruct.Mode = GPIO_MODE_ANALOG_ADC_CONTROL;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+#if SCAN_SENSOR_COUNT >= 2
+    {
+      GPIO_InitTypeDef GPIO_InitStruct = {0};
 
-    /* 转换个数改为2 开启扫描 其余参数沿用CubeMX的配置 */
+      /* PA1设为模拟输入 */
+      __HAL_RCC_GPIOA_CLK_ENABLE();
+      GPIO_InitStruct.Pin = GPIO_PIN_1;
+      GPIO_InitStruct.Mode = GPIO_MODE_ANALOG_ADC_CONTROL;
+      GPIO_InitStruct.Pull = GPIO_NOPULL;
+      HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+    }
+#endif
+
+    /* 改转换个数 开启扫描 其余参数沿用CubeMX的配置 */
     hadc1.Init.ScanConvMode = ADC_SCAN_ENABLE;
-    hadc1.Init.NbrOfConversion = 2;
+    hadc1.Init.NbrOfConversion = SCAN_ADC_CONVERSIONS;
     hadc1.Init.EOCSelection = ADC_EOC_SEQ_CONV;
 
     if (HAL_ADC_Init(&hadc1) != HAL_OK)
@@ -149,18 +162,38 @@ int main(void)
       Error_Handler();
     }
 
-    /* 第2个转换: 通道6 采样时间与通道5相同 */
-    sConfig.Channel = ADC_CHANNEL_6;
-    sConfig.Rank = ADC_REGULAR_RANK_2;
+    /* 采样时间都与通道5相同 247.5个ADC时钟 约12微秒 内部基准电压要求至少4微秒 */
     sConfig.SamplingTime = ADC_SAMPLETIME_247CYCLES_5;
     sConfig.SingleDiff = ADC_SINGLE_ENDED;
     sConfig.OffsetNumber = ADC_OFFSET_NONE;
     sConfig.Offset = 0;
 
+#if SCAN_SENSOR_COUNT >= 2
+    sConfig.Channel = ADC_CHANNEL_6;
+    sConfig.Rank = ADC_REGULAR_RANK_2;
+
     if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
     {
       Error_Handler();
     }
+#endif
+
+#if SCAN_VDDA_COMPENSATION
+    sConfig.Channel = ADC_CHANNEL_VREFINT; /* HAL会顺带打开内部基准电压的通路 */
+#if SCAN_SENSOR_COUNT >= 2
+    sConfig.Rank = ADC_REGULAR_RANK_3;
+#else
+    sConfig.Rank = ADC_REGULAR_RANK_2;
+#endif
+
+    if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+    {
+      Error_Handler();
+    }
+
+    /* 出厂标定值: 3.0V供电时内部基准电压的ADC读数 正常在1650左右 不在合理范围就不补偿 */
+    vdda_comp_ok = (*VREFINT_CAL_ADDR > 1500U && *VREFINT_CAL_ADDR < 1800U);
+#endif
   }
 #endif
 
@@ -173,7 +206,7 @@ int main(void)
 
   }
 
-  if (HAL_ADC_Start_DMA(&hadc1,(uint32_t *)adc_raw, SCAN_SENSOR_COUNT) != HAL_OK)
+  if (HAL_ADC_Start_DMA(&hadc1,(uint32_t *)adc_raw, SCAN_ADC_CONVERSIONS) != HAL_OK)
   {
 
     Error_Handler();
@@ -308,14 +341,65 @@ void SystemClock_Config(void)
 /* USER CODE BEGIN 4 */
 
 
+#if SCAN_VDDA_COMPENSATION
+/**
+ * @brief 用内部基准电压算出VDDA的实际值 更新读数折算系数
+ *        VDDA实际值 = 3.0V * 出厂标定读数 / 现在的读数
+ *        折算后读数 = 原始读数 * VDDA实际值 / 3.3V
+ *        基准电压的单次读数有几个字的噪声 而VDDA只会慢慢变 所以取约64次(64ms)的滑动平均 不把噪声带进每个读数
+ */
+static void Scan_Update_Vdda_Gain(uint16_t vref_raw)
+{
+  if (!vdda_comp_ok || vref_raw < 1200U || vref_raw > 1900U)
+  {
+    return; /* 读数不合理(对应VDDA不在2.6~4.1V) 保持上一次的系数 */
+  }
+
+  if (vref_avg64 == 0U)
+  {
+    vref_avg64 = (uint32_t)vref_raw << 6; /* 第一次直接用 */
+  }
+  else
+  {
+    vref_avg64 = vref_avg64 - (vref_avg64 >> 6) + vref_raw;
+  }
+
+  vdda_gain_q16 = (uint32_t)(((uint64_t)(*VREFINT_CAL_ADDR) * VREFINT_CAL_VREF * 64ULL * 65536ULL)
+                             / ((uint64_t)SCAN_NOMINAL_VDDA_MV * vref_avg64));
+}
+
+/**
+ * @brief 把读数折算成"VDDA正好3.3V时的读数" 满量程的读数保持满量程 主控仍会把它判为超量程
+ */
+static uint16_t Scan_Apply_Vdda_Gain(uint16_t raw)
+{
+  uint32_t value = ((uint32_t)raw * vdda_gain_q16 + 32768U) >> 16;
+
+  return (uint16_t)((value > 0x0FFFU) ? 0x0FFFU : value);
+}
+#endif
+
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
     if (hadc->Instance == ADC1)
     {
         //立刻锁存 下一次采样会覆盖adc_raw
-        sample_raw[0] = (uint16_t)(adc_raw[0] & 0x0FFF);
+        uint16_t raw1 = (uint16_t)(adc_raw[0] & 0x0FFF);
 #if SCAN_SENSOR_COUNT >= 2
-        sample_raw[1] = (uint16_t)(adc_raw[1] & 0x0FFF);
+        uint16_t raw2 = (uint16_t)(adc_raw[1] & 0x0FFF);
+#endif
+
+#if SCAN_VDDA_COMPENSATION
+        Scan_Update_Vdda_Gain((uint16_t)(adc_raw[SCAN_SENSOR_COUNT] & 0x0FFF));
+        raw1 = Scan_Apply_Vdda_Gain(raw1);
+#if SCAN_SENSOR_COUNT >= 2
+        raw2 = Scan_Apply_Vdda_Gain(raw2);
+#endif
+#endif
+
+        sample_raw[0] = raw1;
+#if SCAN_SENSOR_COUNT >= 2
+        sample_raw[1] = raw2;
 #else
         sample_raw[1] = SCAN_RAW_NOT_INSTALLED; //没装第二个传感器
 #endif

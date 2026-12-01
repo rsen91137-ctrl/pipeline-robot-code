@@ -108,9 +108,9 @@ void Command_Processing(int size){
     {
     case (0):{
 
-         HAL_TIM_Base_Start(&htim2);
+         HAL_TIM_Base_Start(&htim2); //已经在测距时再收到START 这里返回错误 不影响
          ifsend = 1;
-         HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_3);
+         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3, GPIO_PIN_SET); //LED亮 = 正在测距 原来是翻转 主控重发START时会被翻灭
 
     }
     break;
@@ -119,6 +119,7 @@ void Command_Processing(int size){
 
         HAL_TIM_Base_Stop(&htim2);
         ifsend = 0;
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3, GPIO_PIN_RESET); //LED灭 = 停止
 
     }
     break;

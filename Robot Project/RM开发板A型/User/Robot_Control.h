@@ -60,6 +60,8 @@
 
 #define ROTATION_DIS_MEASURE_DATA_MAX_LENGTH 112 //USART6一次最多接收的字节数 为测距帧长度7的整数倍
 
+#define SCAN_LINK_TIMEOUT_MS 200U //测距链路看护: 要测距却这么久没收到一帧就重发START 正常每1ms就有一帧
+
 #define OFFLINE_TIMEOUT_MS 15000U //上位机心跳超时时间 上位机每5秒发一次Online 连续丢3次判定为断线
 #define PLOT_PERIOD_MS 20U //串口绘图发送间隔 一帧49字节在57600波特率下要8.5ms 不能每个周期都发
 
@@ -163,6 +165,10 @@ void Rear_Screw_Adjust(float RPM);
 void Start_Synchornize(void); //测距部分与里程数开始同步
 
 void Stop_Synchornize(void); //测距部分与里程数停止同步
+
+void Scan_Link_Supervision(void); //测距链路看护 放在主循环 负责真正发出START/STOP 数据断了自动重发START
+
+uint32_t Scan_Link_Get_Restarts(void); //数据断了自动重发START的次数
 
 //PID运算
 void Forward_PID_Processing(Class_Motor_C620 &motor);

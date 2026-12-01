@@ -422,7 +422,7 @@ void Robot_Test_Serialplot_Plot(Class_Serialplot &serialplot , Class_Motor_C620 
     Robot_Now_Speed = Get_Robot_Now_Speed(motor, Wheel_Omega_Ratio , Wheel_Radius);
     Rotate_Now_Speed = Get_Rotate_Now_Speed(motor2);
 
-    //测距链路质量 每秒统计一次 用来判断433M模块带不带得动当前的数据量
+    //测距链路质量(测距板 -> RS422 -> 滑环 -> 转换模块 -> 串口6) 每秒统计一次 用来判断滑环接触是否可靠
     //CH6 每秒收到的采样数 正常应接近采样率1000
     //CH7 每秒丢失的采样数 由序号跳变算出 正常应接近0
     //CH8 累计校验错误次数
@@ -464,7 +464,7 @@ void Robot_Test_Serialplot_Plot(Class_Serialplot &serialplot , Class_Motor_C620 
  *          之后N×16字节  每个测点: 序号uint32 θ uint16(0~65535为一圈) ρ1 uint16(微米 0为无效) ρ2 uint16(同ρ1) 保留uint16 x float32(米)
  *          最后1字节  校验 = 前面所有字节求和后按位取反
  *
- *        完整数据应写SD卡 这里的无线回传只用于实时预览
+ *        完整数据应写SD卡 这里的回传只用于实时预览
  * 
  */
 

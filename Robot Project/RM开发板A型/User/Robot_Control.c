@@ -17,6 +17,11 @@ Zero_State zero4_state = ZERO_DONE;
 
 #endif //已作废部分结束
 
+//测距链路
+static volatile uint8_t Scan_Link_Wanted = 0; //上位机要求的状态 1测距 0停止
+static volatile uint8_t Scan_Link_Command_Now = 0; //状态刚改过 下一次主循环立刻发命令 不等超时
+static uint32_t Scan_Link_Restarts = 0; //测距中断流后自动重发START的次数
+
 //上位机心跳
 static volatile uint32_t Last_Online_Tick = 0; //最近一次收到Online的时刻
 static volatile uint8_t Online_Received = 0; //上电后是否收到过Online
@@ -386,29 +391,112 @@ void Rear_Screw_Adjust(float RPM){
 
 /**
  * @brief 使能测距部分与机器人里程数同步
- * 
+ *        这里只记下"要测距" 命令由主循环里的Scan_Link_Supervision发出
+ *        原来直接在这里发START 有三个问题:
+ *          1. 上电时测距板可能还没启动完(它经滑环供电) START发过去没人收 之后就一直没有数据
+ *          2. 滑环瞬断让测距板复位后 它回到停止状态 主控却不知道 不会再发START
+ *          3. 这个函数在上位机串口中断里被调用 串口6正好在发上一条命令时 这一条会被丢掉
  */
-
 
 void Start_Synchornize(void){
 
-    static uint8_t command[] = "START=1#"; //L432KC字典定义
-
-    UART_Send_Data(&huart6, command, sizeof(command) - 1);
+    Scan_Link_Wanted = 1;
+    Scan_Link_Command_Now = 1;
 
 }
 
 /**
- * @brief 失能测距部分与机器人里程数同步
- * 
+ * @brief 失能测距部分与机器人里程数同步 同样只记下状态
  */
 
 void Stop_Synchornize(void){
 
-    static uint8_t command[] = "STOP=1#"; //L432KC字典定义
+    Scan_Link_Wanted = 0;
+    Scan_Link_Command_Now = 1;
 
-    UART_Send_Data(&huart6, command, sizeof(command) - 1);
+}
 
+/**
+ * @brief 测距链路看护 放在主循环
+ *        要测距 却超过SCAN_LINK_TIMEOUT_MS没收到一帧: 重发START (测距板刚上电 或滑环瞬断后复位了)
+ *        要停止 却还在收到数据: 重发STOP (上一条STOP丢了)
+ *        两次命令之间至少隔SCAN_LINK_TIMEOUT_MS 不会把串口刷满
+ */
+
+void Scan_Link_Supervision(void){
+
+    static uint8_t start_command[] = "START=1#"; //L432KC字典定义
+    static uint8_t stop_command[] = "STOP=1#";
+    static uint32_t Last_Frames_Ok = 0;
+    static uint32_t Last_Frame_Tick = 0; //最近一次收到测距帧的时刻
+    static uint32_t Last_Command_Tick = 0; //最近一次发命令的时刻
+    static uint8_t Command_Sent_Once = 0;
+
+    Struct_Scan_Statistics Statistics;
+    uint32_t now = HAL_GetTick();
+    uint8_t receiving;
+    uint8_t wanted = Scan_Link_Wanted;
+    uint8_t urgent = Scan_Link_Command_Now;
+
+    Scan_Sync_Get_Statistics(&Statistics);
+
+    if(Statistics.Frames_Ok != Last_Frames_Ok){
+
+        Last_Frames_Ok = Statistics.Frames_Ok;
+        Last_Frame_Tick = now;
+
+    }
+
+    receiving = (now - Last_Frame_Tick < SCAN_LINK_TIMEOUT_MS) && (Statistics.Frames_Ok != 0U);
+
+    if(wanted == receiving && !urgent){
+
+        return; //和要求一致
+
+    }
+
+    if(!urgent && Command_Sent_Once && now - Last_Command_Tick < SCAN_LINK_TIMEOUT_MS){
+
+        return; //刚发过命令 等测距板反应
+
+    }
+
+    if(huart6.gState != HAL_UART_STATE_READY){
+
+        return; //串口6还在发上一条 下一圈再试
+
+    }
+
+    if(wanted){
+
+        if(UART_Send_Data(&huart6, start_command, sizeof(start_command) - 1) != HAL_OK) return;
+
+        if(!urgent && Statistics.Frames_Ok != 0U){
+
+            Scan_Link_Restarts++; //收到过数据后又断了 自动重发 (上电时等测距板启动的那几次不算)
+
+        }
+
+    }
+    else{
+
+        if(UART_Send_Data(&huart6, stop_command, sizeof(stop_command) - 1) != HAL_OK) return;
+
+    }
+
+    Scan_Link_Command_Now = 0;
+    Last_Command_Tick = now;
+    Command_Sent_Once = 1;
+
+}
+
+/**
+ * @brief 测距中断流后自动重发START的次数 用来判断滑环接触是否可靠
+ */
+
+uint32_t Scan_Link_Get_Restarts(void){
+
+    return Scan_Link_Restarts;
 
 }
  

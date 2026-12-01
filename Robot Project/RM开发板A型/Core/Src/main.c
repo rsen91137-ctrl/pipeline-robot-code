@@ -229,7 +229,7 @@ int main(void)
 
   motor.TotalDistance = 0; //累积设0
   IfPlotSending = 1;
-  Start_Synchornize(); //开机默认同步状态
+  Start_Synchornize(); //开机默认同步状态 START由主循环里的链路看护发出 测距板晚启动也能收到
 
   // zero3_state = ZERO_DONE;
   // zero4_state = ZERO_DONE; 
@@ -260,6 +260,7 @@ int main(void)
         Motor_CAN_Send_Processing();
 
         Robot_Test_Scan_Data_Processing(); //测点取出与回传
+        Scan_Link_Supervision(); //测距链路看护 发START/STOP 测距板没数据时自动重发START
       
         Robot_Test_Serialplot_Plot(serialplot , motor , motor2 , motor3 , motor4 , MOTOR_WHEEL_OMEGA_RATIO , RADIUS);
 

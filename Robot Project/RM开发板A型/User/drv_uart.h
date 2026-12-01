@@ -39,6 +39,7 @@ struct Struct_UART_Manage_Object
     uint8_t Rx_Buffer[UART_BUFFER_SIZE];
     uint16_t Rx_Buffer_Length;
     UART_Call_Back Callback_Function;
+    uint32_t Error_Count; //接收出错(噪声 帧错误 溢出)后自动重启接收的次数 调试时可以在Watch窗口里看
 };
 
 /* Exported variables --------------------------------------------------------*/

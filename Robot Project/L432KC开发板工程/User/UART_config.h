@@ -7,7 +7,8 @@
 #define COMMAND_MAX_SIZE 100
 
 /* 发给主控的测距帧 必须与主控工程 Scan_Sync.h 里的定义一致
- * 有线连接(经滑环)后 串口115200可以持续跑满 约11500字节/秒 所以一个采样发一帧:
+ * 链路: 串口1(PA9发 PA10收) -> MAX3490转成RS422差分 -> 滑环 -> RS422转串口模块 -> 主控串口6
+ * 串口115200可以持续跑满 约11500字节/秒 所以一个采样发一帧:
  *   每帧7字节 1000Hz时合7000字节/秒
  *
  * 字节0     帧头 0xA5
@@ -29,6 +30,16 @@
 
 #define SCAN_SAMPLE_RATE_HZ 1000 //采样率
 
+/* 3.3V电压补偿
+ * ADC以3.3V电源(VDDA)为满量程 换算距离时默认它正好是3.3V
+ * 板上稳压芯片ME6211的输出误差最大±2% 换算到距离最多差约0.6mm 而且会随温度漂
+ * 打开补偿后 每次采样多转换一个芯片内部的基准电压(出厂时在3.0V下标定过)
+ * 由它算出这一刻VDDA的实际值 再把两个传感器的读数折算成"VDDA正好3.3V时的读数"后发出
+ * 帧格式和主控的换算都不用改 */
+#define SCAN_VDDA_COMPENSATION 1 //1打开 0关闭
+#define SCAN_NOMINAL_VDDA_MV 3300U //主控换算时假定的满量程电压 单位mV
+#define SCAN_ADC_CONVERSIONS (SCAN_SENSOR_COUNT + SCAN_VDDA_COMPENSATION) //每次触发ADC依次转换的通道数
+
 typedef void (*UART_Callback_Function)(uint8_t* Buffer , uint16_t Length); //UART接收自定义数据处理函数
 
 typedef struct //UART信息处理结构体
@@ -48,6 +59,8 @@ extern UART_HandleTypeDef huart1;
 extern Struct_UART_Manage_Object *USART1_Manage_Object; //UART1的通讯处理结构体
 
 extern int ifsend;
+
+extern volatile uint32_t UART1_Error_Count; //串口1接收出错后自动重启接收的次数
 
 
 void UART_Init(UART_HandleTypeDef *huart, UART_Callback_Function Callback_Function, uint16_t Length);//UART初始化函数
