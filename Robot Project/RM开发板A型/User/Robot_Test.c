@@ -72,7 +72,7 @@ void Dictionary_Define(Class_Serialplot &serialplot){
     "StartSynchronize",
     "StopSynchronize",
 
-    //使能与使能实时建模 由于波特率限制 同时会关闭其他数据传回
+    //使能与失能实时建模 由于无线电台速率有限 开启时会关闭曲线数据传回
     "StartSynchroDataSending",
     "StopSynchroDataSending",
 
@@ -394,9 +394,56 @@ void Robot_Test_Serialplot_Call_Back_Configuration(uint8_t *Buffer,
 }
 
 /**
+ * @brief 上位机链路限流 往串口2发数据前先问一下预算够不够
+ *        预算按HOST_LINK_UPLINK_BUDGET_BPS每毫秒匀速补充 最多攒HOST_LINK_BURST_BYTES
+ *        串口发得再快 电台也只能按透传速率往外发 不限流的话多出来的数据会堵在电台里
+ *
+ * @param Bytes 这次要发的字节数
+ * @return 1 预算够 已经扣掉 可以发   0 预算不够 这次不发
+ */
+
+static uint8_t Host_Link_Reserve(uint16_t Bytes){
+
+    static uint32_t Last_Tick = 0;
+    static uint32_t Budget_x1000 = HOST_LINK_BURST_BYTES * 1000U; //剩余预算 单位千分之一字节 避免每毫秒补充量的小数被舍掉
+
+    uint32_t now = HAL_GetTick();
+    uint32_t elapsed = now - Last_Tick;
+    uint32_t cap = HOST_LINK_BURST_BYTES * 1000U;
+
+    Last_Tick = now;
+
+    if(elapsed > 1000U){
+
+        elapsed = 1000U; //防止很久没调用时乘法溢出 补满一秒的量已经足够
+
+    }
+
+    Budget_x1000 += elapsed * HOST_LINK_UPLINK_BUDGET_BPS;
+
+    if(Budget_x1000 > cap){
+
+        Budget_x1000 = cap;
+
+    }
+
+    if(Budget_x1000 < (uint32_t)Bytes * 1000U){
+
+        return 0;
+
+    }
+
+    Budget_x1000 -= (uint32_t)Bytes * 1000U;
+
+    return 1;
+
+}
+
+/**
  * @brief 开启serilaplot绘图
  *        每PLOT_PERIOD_MS发一帧 且只在上一帧发完后才填下一帧
  *        原来每个循环都重填发送缓冲区 而上一帧还在用DMA往外发 会把正在发的数据改掉
+ *        还要过上位机链路限流 电台发不过来时这一帧跳过
  * 
  */
 
@@ -413,6 +460,12 @@ void Robot_Test_Serialplot_Plot(Class_Serialplot &serialplot , Class_Motor_C620 
     }
 
     Last_Plot_Tick = HAL_GetTick();
+
+    if(!Host_Link_Reserve(PLOT_FRAME_BYTES)){
+
+        return; //电台发不过来 这一帧跳过
+
+    }
 
     float Robot_Target_Speed, Robot_Now_Speed,Rotate_Target_Speed, Rotate_Now_Speed;
 
@@ -464,7 +517,8 @@ void Robot_Test_Serialplot_Plot(Class_Serialplot &serialplot , Class_Motor_C620 
  *          之后N×16字节  每个测点: 序号uint32 θ uint16(0~65535为一圈) ρ1 uint16(微米 0为无效) ρ2 uint16(同ρ1) 保留uint16 x float32(米)
  *          最后1字节  校验 = 前面所有字节求和后按位取反
  *
- *        完整数据应写SD卡 这里的回传只用于实时预览
+ *        完整数据应写SD卡 这里经LR24-F无线回传 受电台速率限制只能抽稀 只用于实时预览
+ *        抽稀比例SCAN_UPLINK_DECIMATION按电台速率自动算 发送前还要过链路限流
  * 
  */
 
@@ -508,7 +562,8 @@ void Robot_Test_Scan_Data_Processing(void){
 
     }
 
-    if(Pending_Count >= SCAN_UPLINK_RECORDS_PER_FRAME && huart2.gState == HAL_UART_STATE_READY){
+    if(Pending_Count >= SCAN_UPLINK_RECORDS_PER_FRAME && huart2.gState == HAL_UART_STATE_READY
+       && Host_Link_Reserve(SCAN_UPLINK_FRAME_BYTES)){
 
         uint8_t *Tx = UART2_Manage_Object.Tx_Buffer;
         uint16_t Length = 2 + Pending_Count * sizeof(Struct_Scan_Record);

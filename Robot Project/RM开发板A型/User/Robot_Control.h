@@ -63,11 +63,30 @@
 #define SCAN_LINK_TIMEOUT_MS 200U //测距链路看护: 要测距却这么久没收到一帧就重发START 正常每1ms就有一帧
 
 #define OFFLINE_TIMEOUT_MS 15000U //上位机心跳超时时间 上位机每5秒发一次Online 连续丢3次判定为断线
-#define PLOT_PERIOD_MS 20U //串口绘图发送间隔 一帧49字节在57600波特率下要8.5ms 不能每个周期都发
+
+/* 上位机链路: 串口2(57600) -> LR24-F无线数传电台 -> 电脑
+ * 真正的瓶颈是电台的透传速率 不是串口波特率:
+ *   LR24-F默认透传速率2.4K字节/秒 而且是上下行共用的
+ *   串口57600每秒能送进去约5700字节 送进去的比电台发得出去的多 多出来的在电台里越堆越多
+ *   表现为曲线越来越滞后 上位机的命令也被堵在后面 最后丢数据
+ * 所以往上位机发的总量按电台速率限流 只用七成 留三成给上位机下发的命令和电台自身的开销
+ * 在微空助手里把电台改成4K/8K/20K时 这里同步改
+ *   (电台手册要求: 8K时串口至少115200 20K时921600 这时还要在CubeMX里改USART2的波特率 上位机软件也要改) */
+#define HOST_LINK_AIR_RATE_BPS 2400U //电台透传速率 字节/秒
+#define HOST_LINK_UPLINK_BUDGET_BPS (HOST_LINK_AIR_RATE_BPS * 7U / 10U) //往上位机发的预算 字节/秒
+#define HOST_LINK_BURST_BYTES 256U //允许一次连续发出的最大字节数 不让电台缓冲一下子堆太多
+
+#define PLOT_FRAME_BYTES 49U //串口绘图一帧 帧头1字节+12个float
+#define PLOT_PERIOD_MS 50U //串口绘图发送间隔 每秒20帧约1000字节 在2.4K电台上留有余量 原来20ms一帧要2450字节/秒 超过了电台速率
 
 #define SCAN_UPLINK_FRAME_HEADER 0xAC //测点回传帧头
 #define SCAN_UPLINK_RECORDS_PER_FRAME 12 //每帧回传的测点数 12×16+3=195字节 不能超过串口发送缓冲区256字节
-#define SCAN_UPLINK_DECIMATION 4 //回传抽稀 每4个测点回传1个 57600波特率每秒约5700字节 传不完全部测点
+#define SCAN_UPLINK_FRAME_BYTES (3U + SCAN_UPLINK_RECORDS_PER_FRAME * 16U)
+#define SCAN_UPLINK_SAMPLE_RATE_HZ 1000U //测距板的采样率 与测距板SCAN_SAMPLE_RATE_HZ一致
+/* 回传抽稀 每N个测点回传1个 N按预算自动算: 默认2.4K电台时N=10 即每秒回传100个测点(每圈约20个)
+ * 只用于实时预览 完整数据以后写SD卡 */
+#define SCAN_UPLINK_DECIMATION ((SCAN_UPLINK_SAMPLE_RATE_HZ * SCAN_UPLINK_FRAME_BYTES + SCAN_UPLINK_RECORDS_PER_FRAME * HOST_LINK_UPLINK_BUDGET_BPS - 1U) \
+                                / (SCAN_UPLINK_RECORDS_PER_FRAME * HOST_LINK_UPLINK_BUDGET_BPS))
 
 
 extern float Robot_Move_Target_Delta_Distance; // 记录上位机 ta：本次要走的距离差（米） 便于串口绘图显示距离

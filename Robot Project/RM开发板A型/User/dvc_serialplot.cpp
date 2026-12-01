@@ -88,7 +88,7 @@ uint8_t Class_Serialplot::Judge_Variable_Name()
     int flag;
 
     //记录变量名并标记等号位置
-    //必须限制长度: 串口上收到一段不含等号的噪声时 原来会一直往后找 把tmp_variable_name写越界
+    //必须限制长度: 无线电台上收到一段不含等号的噪声时 原来会一直往后找 把tmp_variable_name写越界
     for (flag = 0; flag < SERIALPLOT_RX_VARIABLE_ASSIGNMENT_MAX_LENGTH - 1 && UART_Manage_Object->Rx_Buffer[flag] != '=' && UART_Manage_Object->Rx_Buffer[flag] != 0; flag++)
     {
         tmp_variable_name[flag] = UART_Manage_Object->Rx_Buffer[flag];
@@ -162,7 +162,7 @@ void Class_Serialplot::Judge_Variable_Value(int flag)
         }
     }
 
-    //指令必须以#结尾 没有#说明这条指令传输中被截断了 数值不完整 作废
+    //指令必须以#结尾 没有#说明这条指令在无线电台上被截断了 数值不完整 作废
     if (i >= UART_BUFFER_SIZE || UART_Manage_Object->Rx_Buffer[i] != '#')
     {
         Variable_Index = -1;
